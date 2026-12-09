@@ -94,17 +94,21 @@ namespace LikeAllStrava
                     throw new Exception("Browser disconnected immediately after connection: " + ex.Message);
                 }
 
-                // If on a problematic internal page, create a new tab and close the old one
-                if (currentUrl.StartsWith("edge://") || currentUrl.StartsWith("chrome-extension://"))
+                // Edge exposes hidden targets (e.g. the prerendered ntp.msn.com New Tab page)
+                // as window handles. Selenium may attach to one of those instead of the visible
+                // about:blank tab, so navigation happens in an invisible page and Strava never
+                // shows up. Look for the real about:blank tab we launched; if not found, open a
+                // fresh tab via CDP and switch to it.
+                if (!TrySwitchToBlankTab(driver))
                 {
-                    Console.WriteLine($"Detected problematic page ({currentUrl}), creating new clean tab...");
+                    Console.WriteLine($"Current page is not a usable tab ({currentUrl}), creating new clean tab...");
 
                     var originalHandles = driver.WindowHandles;
 
                     // Create a new window/tab using CDP (Chrome DevTools Protocol) which bypasses the extension
                     try
                     {
-                        driver.ExecuteCdpCommand("Target.createTarget", new Dictionary<string, object>
+                        driver.ExecuteCdpCommand("Target.createTarget", new Dictionary<string, object?>
                         {
                             { "url", "about:blank" }
                         });
@@ -125,16 +129,6 @@ namespace LikeAllStrava
                         Console.WriteLine($"Warning: Failed to create new tab via CDP: {ex.Message}");
                     }
                 }
-                else
-                {
-                    // Not on a problematic page, just ensure we're on the right window
-                    var windowHandles = driver.WindowHandles;
-                    if (windowHandles.Count > 0)
-                    {
-                        driver.SwitchTo().Window(windowHandles[windowHandles.Count - 1]);
-                        Thread.Sleep(1000);
-                    }
-                }
 
                 Console.WriteLine($"Active tab URL: {driver.Url}");
             }
@@ -149,6 +143,30 @@ namespace LikeAllStrava
 
                 throw new Exception("Failed to initialize Edge driver: " + ex.Message);
             }
+        }
+
+        // Switches to the visible about:blank tab opened on launch, skipping hidden/internal
+        // targets such as the prerendered ntp.msn.com New Tab page. Returns false if none found.
+        private static bool TrySwitchToBlankTab(EdgeDriver driver)
+        {
+            foreach (string handle in driver.WindowHandles)
+            {
+                try
+                {
+                    driver.SwitchTo().Window(handle);
+                    string url = driver.Url ?? "";
+                    if (url.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.WriteLine("Switched to visible about:blank tab");
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Target may have gone away (e.g. prerender discarded); try the next one
+                }
+            }
+            return false;
         }
 
         // Seeds a fresh automation profile from the user's real Edge profile so the
